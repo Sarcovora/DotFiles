@@ -4,9 +4,7 @@ export PATH="$PATH:/Users/ekuo/.docker/bin"
 
 # Amazon Q pre block. Keep at the top of this file.
 [[ -f "${HOME}/Library/Application Support/amazon-q/shell/zprofile.pre.zsh" ]] && builtin source "${HOME}/Library/Application Support/amazon-q/shell/zprofile.pre.zsh"
-eval "$(/opt/homebrew/bin/brew shellenv)"
-
-eval "$(/opt/homebrew/bin/brew shellenv)"
+_brew_shellenv  # cached `eval "$(brew shellenv)"`, see ~/.zshenv
 
 
 # Setting PATH for Python 3.11

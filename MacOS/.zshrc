@@ -9,7 +9,7 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
 fi
 
 # MacOS only
-eval "$(/opt/homebrew/bin/brew shellenv)"
+_brew_shellenv  # cached `eval "$(brew shellenv)"`, see ~/.zshenv
 
 # Set the directory we want to store zinit and plugins
 ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
@@ -26,27 +26,53 @@ source "${ZINIT_HOME}/zinit.zsh"
 # Add in Powerlevel10k
 zinit ice depth=1; zinit light romkatv/powerlevel10k
 
-# Add in zsh plugins
-zinit light zsh-users/zsh-syntax-highlighting
-zinit light zsh-users/zsh-completions
-zinit light zsh-users/zsh-autosuggestions
-zinit light Aloxaf/fzf-tab
-
-# Snippets (OMZP:: is name space for Oh My Zsh plugins)
+# Plugins, OMZ snippets and completions load in zinit "turbo" mode (`wait lucid`): right
+# after the first prompt is drawn instead of before it. That is a few ms later, before you
+# can type anything, and it keeps them off the critical path of opening a tab.
+# Order matters: completions -> compinit -> fzf-tab -> autosuggestions -> syntax-highlighting (last).
+# Snippets: OMZP:: is the namespace for Oh My Zsh plugins
 # https://github.com/ohmyzsh/ohmyzsh/tree/master/plugins
-zinit snippet OMZP::git
-zinit snippet OMZP::conda
-zinit snippet OMZP::ssh
-zinit snippet OMZP::thefuck
-zinit snippet OMZP::command-not-found
+zinit wait lucid light-mode for \
+  zsh-users/zsh-completions \
+  OMZP::git OMZP::conda OMZP::ssh OMZP::command-not-found \
+  atinit'_deferred_completions' Aloxaf/fzf-tab \
+  atload'_zsh_autosuggest_start' zsh-users/zsh-autosuggestions \
+  zsh-users/zsh-syntax-highlighting
 
-# Load completions
-autoload -Uz compinit && compinit
-
-zinit cdreplay -q
+# Load completions: compinit once, then everything that registers a completion with it.
+# Those must come after compinit (bun's and gcloud's scripts run their own compinit if it
+# hasn't run yet, and a second compinit wipes what was registered before it), so they live
+# here instead of at their original spots further down.
+_deferred_completions() {
+  autoload -Uz compinit && compinit
+  zinit cdreplay -q
+  (( $+functions[__zoxide_z_complete] )) && compdef __zoxide_z_complete __zoxide_z
+  [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+  [ -s "/Users/ekuo/.bun/_bun" ] && source "/Users/ekuo/.bun/_bun"  # bun completions
+  # This enables shell command completion for gcloud.
+  if [ -f '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/completion.zsh.inc' ]; then . '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/completion.zsh.inc'; fi
+}
 
 # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+
+# Prompt segments, adjusted here so ~/.p10k.zsh stays as `p10k configure` wrote it:
+# - gcloud, kubecontext: disabled. Each ran its CLI on every new shell (~580 ms, ~175 ms).
+# - nvm -> nvm_fast: same display, but reads the version from node's path instead of
+#   running `node --version` on every new shell (~250 ms).
+POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(${POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS:#(gcloud|kubecontext)})
+POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS[(r)nvm]=nvm_fast
+typeset -g POWERLEVEL9K_NVM_FAST_FOREGROUND=${POWERLEVEL9K_NVM_FOREGROUND:-2}
+# Like p10k's nvm segment: shown only when the active node differs from nvm's default;
+# "system" when node isn't from nvm (POWERLEVEL9K_NVM_SHOW_SYSTEM=true in ~/.p10k.zsh).
+prompt_nvm_fast() {
+  [[ -n $NVM_DIR ]] || return
+  local node=${commands[node]:A} cur
+  [[ -n $node ]] || return
+  if [[ $node == ${NVM_DIR:A}/versions/node/*/bin/node ]]; then cur=${${node:h:h}:t}; else cur=system; fi
+  _nvm_default_version && [[ $REPLY == $cur ]] && return
+  p10k segment -i NODE_ICON -t "${${cur#v}//\%/%%}"
+}
 
 # Completion styling
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
@@ -68,22 +94,17 @@ bindkey '^y' autosuggest-accept
 bindkey '^p' history-search-backward # allows search autocompletion of current prefix only
 bindkey '^n' history-search-forward
 
-# >>> conda initialize >>>
-# !! Contents within this block are managed by 'conda init' !!
-__conda_setup="$('/Users/ekuo/anaconda3/bin/conda' 'shell.zsh' 'hook' 2> /dev/null)"
-if [ $? -eq 0 ]; then
-    eval "$__conda_setup"
-else
-    if [ -f "/Users/ekuo/anaconda3/etc/profile.d/conda.sh" ]; then
-        . "/Users/ekuo/anaconda3/etc/profile.d/conda.sh"
-    else
-        export PATH="/Users/ekuo/anaconda3/bin:$PATH"
-    fi
+# >>> conda initialize (cached) >>>
+# Originally `eval "$(conda shell.zsh hook)"`, which starts Python on every new shell
+# (0.2 s warm, 5+ s cold). The hook's output is static, so it is cached and regenerated
+# whenever the base env changes (conda-meta/history). If `conda init` re-adds its block
+# here, delete it again.
+if [[ -x /Users/ekuo/anaconda3/bin/conda ]]; then
+    _evalcache conda-hook /Users/ekuo/anaconda3/conda-meta/history /Users/ekuo/anaconda3/bin/conda shell.zsh hook
 fi
-unset __conda_setup
 # <<< conda initialize <<<
-
-conda config --set auto_activate_base false
+# (auto_activate_base: false is already set in ~/.condarc. It no longer needs
+#  `conda config --set` on every shell.)
 
 # history
 HISTFILE='/Users/ekuo/.zsh_history_zen'
@@ -394,9 +415,20 @@ tt () {
     fi
 }
 
+# Open a shell running the original, pre-speedup config: the snapshot in ~/.zsh-legacy,
+# which is a copy of DotFiles/MacOS/zsh-legacy. Starts from a clean environment (like a new
+# tab) so nothing is inherited from this shell. `exit` returns here. A full revert is
+# documented in DotFiles/MacOS/README.md.
+zsh-legacy() {
+  local -a keep=(HOME USER LOGNAME SHELL TMPDIR LANG TERM TERMINFO COLORTERM TERM_PROGRAM
+                 TERM_PROGRAM_VERSION SSH_AUTH_SOCK ${(k)parameters[(I)(GHOSTTY_|LC_|__CF|XPC_)*]})
+  local -a kv; local k
+  for k in $keep; do [[ -n ${(P)k} ]] && kv+=("$k=${(P)k}"); done
+  env -i "${kv[@]}" ZDOTDIR=$HOME/.zsh-legacy /bin/zsh -l
+}
+
 # Shell Integrations
-eval "$(zoxide init zsh)"
-eval $(thefuck --alias)
+_evalcache zoxide-init $commands[zoxide] zoxide init zsh  # cached `eval "$(zoxide init zsh)"`
 
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
 
@@ -413,8 +445,39 @@ export PATH="$HOME/.local/bin:$PATH"
 # 
 
 export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
+# Sourcing nvm.sh costs 0.3-1 s per shell, almost all of it in `nvm use default`.
+# At startup, do what `nvm use default` does (put the default node on PATH). Load nvm itself
+# the first time `nvm` runs. If the default alias can't be resolved here with certainty,
+# load nvm the original way. Completion is loaded after compinit (_deferred_completions).
+
+# Resolve nvm's default alias to an installed version dir (e.g. v24.21.0) in REPLY.
+# Handles aliases that point at other aliases, node/stable (newest installed), and
+# versions like 20, v20.1, v20.1.0 (newest installed match). Returns 1 otherwise.
+_nvm_default_version() {
+  local a=default i; local -a v; REPLY=
+  for i in {1..8}; do
+    [[ -r $NVM_DIR/alias/$a ]] || break
+    read -r a < $NVM_DIR/alias/$a
+  done
+  case $a in
+    node|stable) v=($NVM_DIR/versions/node/v*(/Nn:t)) ;;
+    (v|)<->|(v|)<->.<->|(v|)<->.<->.<->)
+      a=v${a#v}; v=($NVM_DIR/versions/node/$a(/N:t))
+      (( $#v )) || v=($NVM_DIR/versions/node/$a.*(/Nn:t)) ;;
+  esac
+  (( $#v )) && REPLY=$v[-1]
+}
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+  if _nvm_default_version; then
+    _nvm_v=$NVM_DIR/versions/node/$REPLY
+    path=($_nvm_v/bin ${path:#$NVM_DIR/versions/node/*/bin})
+    export NVM_BIN=$_nvm_v/bin NVM_INC=$_nvm_v/include/node NVM_CD_FLAGS=-q
+    unset _nvm_v
+    nvm() { unfunction nvm; \. "$NVM_DIR/nvm.sh" --no-use; nvm "$@"; }
+  else
+    \. "$NVM_DIR/nvm.sh"  # This loads nvm (original behavior)
+  fi
+fi
 
 
 # CodeWhisperer post block. Keep at the bottom of this file.
@@ -423,8 +486,8 @@ export NVM_DIR="$HOME/.nvm"
 # Added by Antigravity
 export PATH="/Users/ekuo/.antigravity/antigravity/bin:$PATH"
 
-# bun completions
-[ -s "/Users/ekuo/.bun/_bun" ] && source "/Users/ekuo/.bun/_bun"
+# bun completions: loaded right after compinit, in _deferred_completions (top of file).
+# If bun's installer re-adds its `source ~/.bun/_bun` line here, delete it again.
 
 # bun
 export BUN_INSTALL="$HOME/.bun"
@@ -433,5 +496,4 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # The next line updates PATH for the Google Cloud SDK.
 if [ -f '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/path.zsh.inc' ]; then . '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/path.zsh.inc'; fi
 
-# The next line enables shell command completion for gcloud.
-if [ -f '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/completion.zsh.inc' ]; then . '/Users/ekuo/dev/EvanKuoCloudNative/google-cloud-sdk/completion.zsh.inc'; fi
+# gcloud shell completion: loaded right after compinit, in _deferred_completions (top of file).
