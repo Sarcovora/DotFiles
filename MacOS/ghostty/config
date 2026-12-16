@@ -1,4 +1,4 @@
-theme = rose-pine
+theme = Rose Pine
 
 font-size = 15
 
@@ -12,3 +12,4 @@ font-feature = -calt
 font-feature = -dlig
 
 auto-update = check
+keybind = shift+enter=text:\x1b\r
